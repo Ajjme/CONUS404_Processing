@@ -40,6 +40,7 @@ Usage (25_full_grid_fits.sh submits the DCC stages):
     python 25_full_grid_fits.py selftest
     python 25_full_grid_fits.py download --root ROOT [--block B]
     python 25_full_grid_fits.py fit --root ROOT --task K --tasks N [--processes P]
+    python 25_full_grid_fits.py redo-failed --root ROOT --tasks N
     python 25_full_grid_fits.py combine --root ROOT --tasks N
 ROOT holds everything the run writes (about 100 GB): grid.npz, daily/, fits/, and the outputs.
 Reads:
@@ -57,6 +58,8 @@ import shutil
 import tempfile
 import time
 import warnings
+import multiprocessing
+import signal
 from multiprocessing import Pool
 from pathlib import Path
 
@@ -91,6 +94,8 @@ LONGER_CHAINS = dict(n_warmup=8000, n_keep=12000)
 RHAT_LIMIT = 1.01
 ESS_LIMIT = 400
 SAVE_EVERY = 250
+PART_TIMEOUT_S = 900    # a part normally takes 1 to 3 minutes. Past this, the workers are stuck
+CELL_TIMEOUT_S = 300    # the longest one cell may take when a stuck part is fitted on its own
 TOLERANCE_PCT = 0.01   # check: largest difference from step 23 with the pilot's seeds
 METHODS = {0: "POT, wider prior", 1: "GEV, flat prior"}
 COASTAL = {"Houston, TX", "New Orleans, LA", "Miami, FL", "Boston, MA"}
@@ -339,6 +344,41 @@ def fit_one(cell):
                     w["tracks"], seed=row * w["nx"] + col)
 
 
+class CellTimeout(BaseException):    # not an Exception, so fit_cell can't catch it
+    pass
+
+
+def _cell_timeout(*args):
+    raise CellTimeout()
+
+
+def fit_in_this_process(chunk, initargs):
+    """Fits a part one cell at a time, without the worker processes. A cell that takes longer
+    than CELL_TIMEOUT_S is recorded as failed (the time limit needs SIGALRM, so Linux only)."""
+    start_worker(*initargs)
+    timed = hasattr(signal, "SIGALRM")
+    if timed:
+        previous = signal.signal(signal.SIGALRM, _cell_timeout)
+    results = []
+    for cell in chunk:
+        if timed:
+            signal.alarm(CELL_TIMEOUT_S)
+        try:
+            results.append(fit_one(cell))
+        except CellTimeout:
+            print(f"    cell (row {int(cell[1])}, column {int(cell[2])}) took over "
+                  f"{CELL_TIMEOUT_S // 60} min and is recorded as failed", flush=True)
+            out = dict.fromkeys(FIELDS, np.nan)
+            out["failed"] = True
+            results.append(out)
+        finally:
+            if timed:
+                signal.alarm(0)
+    if timed:
+        signal.signal(signal.SIGALRM, previous)
+    return results
+
+
 def fit(root, task, tasks, processes):
     root = Path(root)
     grid = np.load(root / "grid.npz")
@@ -359,11 +399,23 @@ def fit(root, task, tasks, processes):
     print(f"task {task} of {tasks}: {len(cells):,} cells, {len(parts) - len(todo)} of "
           f"{len(parts)} parts already done", flush=True)
 
-    with Pool(processes, initializer=start_worker,
-              initargs=(root, tracks, starts, days, lat, lon, origins)) as pool:
+    initargs = (root, tracks, starts, days, lat, lon, origins)
+    pool = Pool(processes, initializer=start_worker, initargs=initargs)
+    try:
         for n, k in enumerate(todo):
             chunk = cells[k:k + SAVE_EVERY]
-            results = pool.map(fit_one, chunk, chunksize=4)
+            try:
+                results = pool.map_async(fit_one, chunk, chunksize=4).get(PART_TIMEOUT_S)
+            except multiprocessing.TimeoutError:
+                # A worker process that dies (for example, killed for memory) leaves the pool
+                # waiting forever. Start new workers, and fit this part in this process.
+                print(f"  part {k // SAVE_EVERY}: no result after {PART_TIMEOUT_S // 60} min, so "
+                      f"the workers were restarted and this part is fitted one cell at a time",
+                      flush=True)
+                pool.terminate()
+                pool.join()
+                results = fit_in_this_process(chunk, initargs)
+                pool = Pool(processes, initializer=start_worker, initargs=initargs)
             table = {name: np.array([r[name] for r in results], np.float64) for name in FIELDS}
             part = folder / f"part_{k // SAVE_EVERY:05d}.npz"
             np.savez(folder / "part.partial.npz", cells=chunk, **table)
@@ -372,8 +424,35 @@ def fit(root, task, tasks, processes):
             print(f"  {min(k + SAVE_EVERY, len(cells)):,} of {len(cells):,} cells "
                   f"({(time.time() - start) / 60:.1f} min, about "
                   f"{per_part * (len(todo) - n - 1) / 60:.0f} min to go)", flush=True)
+    finally:
+        pool.terminate()
+        pool.join()
     (folder / "done").touch()
     print(f"task {task}: done ({(time.time() - start) / 60:.1f} min)")
+
+
+def redo_failed(root, tasks):
+    """Deletes every saved part that holds a failed fit, so the fit stage redoes those parts,
+    and prints the tasks to submit again. Run it only when no fit jobs are running."""
+    root = Path(root)
+    rerun, n_failed, n_parts = [], 0, 0
+    for k in range(tasks):
+        folder = root / "fits" / f"task_{k:04d}"
+        bad = []
+        for part in sorted(folder.glob("part_*.npz")):
+            with np.load(part) as data:
+                failed = int(np.nansum(data["failed"]))
+            if failed:
+                bad.append(part)
+                n_failed += failed
+        for part in bad:
+            part.unlink()
+        if bad:
+            (folder / "done").unlink(missing_ok=True)
+            rerun.append(k)
+            n_parts += len(bad)
+    print(f"{n_failed} failed cells in {n_parts} parts, deleted so they are fitted again")
+    print("tasks to submit again:", ",".join(str(k) for k in rerun) if rerun else "none")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -746,6 +825,9 @@ if __name__ == "__main__":
     step.add_argument("--task", type=int, required=True)
     step.add_argument("--tasks", type=int, required=True)
     step.add_argument("--processes", type=int, default=os.cpu_count())
+    step = stages.add_parser("redo-failed")
+    step.add_argument("--root", required=True)
+    step.add_argument("--tasks", type=int, required=True)
     step = stages.add_parser("combine")
     step.add_argument("--root", required=True)
     step.add_argument("--tasks", type=int, required=True)
@@ -759,5 +841,7 @@ if __name__ == "__main__":
         download(args.root, args.store, args.block)
     elif args.stage == "fit":
         fit(args.root, args.task, args.tasks, args.processes)
+    elif args.stage == "redo-failed":
+        redo_failed(args.root, args.tasks)
     else:
         combine(args.root, args.tasks)

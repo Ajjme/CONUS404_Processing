@@ -117,8 +117,13 @@ def sample(log_post, mode, curvature, seed, n_chains=4, n_warmup=4000, n_keep=60
     d = len(mode)
     try:
         cov = np.linalg.inv(curvature)
+        if not np.isfinite(cov).all():    # a mode on the edge of the prior (see below)
+            raise np.linalg.LinAlgError
         np.linalg.cholesky(cov)
     except np.linalg.LinAlgError:
+        # The warm-up tunes the proposal anyway, so a small fixed one is a safe start. This
+        # happens when the mode sits on the edge of a uniform prior, where the curvature is
+        # infinite, for example a GEV shape at the flat prior's limit of 1.
         cov = np.diag(np.full(d, 1e-3))
     step_scale = 2.38**2 / d    # the usual scaling for a random-walk proposal
     draws = np.empty((n_chains, n_keep, d))
@@ -128,7 +133,11 @@ def sample(log_post, mode, curvature, seed, n_chains=4, n_warmup=4000, n_keep=60
         start_factor = np.linalg.cholesky(cov)
         current = mode + 2.0 * start_factor @ rng.standard_normal(d)
         current_lp = log_post(current)
+        tries = 0
         while not np.isfinite(current_lp):
+            tries += 1
+            if tries > 1000:
+                raise RuntimeError("no starting point with a finite posterior near the mode")
             current = mode + start_factor @ rng.standard_normal(d)
             current_lp = log_post(current)
         factor = np.linalg.cholesky(step_scale * cov)    # proposal = current + factor @ z
