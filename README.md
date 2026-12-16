@@ -5,6 +5,16 @@ Processes CONUS404 WRF extreme (wrfxtrm) data by extracting annual maximum wind 
 **Data Source:** [USGS ScienceBase](https://www.sciencebase.gov/catalog/item/6372cd09d34ed907bf6c6ab1)  
 **Globus Access Portal:** [File Manager](https://app.globus.org/file-manager?origin_id=12aeed7a-9693-4f99-9816-96911c1322d2&origin_path=%2F&two_pane=true)
 
+> **The return levels CADENCE uses now come from `pot_pilot/`, not phases 3 and 4.**
+> Since December 2026, `gev_return_periods.nc` and `.csv` are made by
+> `pot_pilot/25_full_grid_fits.py` (peaks over threshold with a prior on the tail shape at most
+> cells, and the GEV with a flat prior at hurricane cells, fitted on DCC), then
+> `pot_pilot/28_adoption_files.py`, which adds a water flag, a flag for tails heavier than the
+> simulation checks covered, and notes on the intervals. The files keep script 40's names and
+> layout. Phases 3 and 4 below are the original GEV pipeline. They're kept as the baseline the
+> pilot compared against and aren't used for CADENCE's files anymore. See
+> [pot_pilot/README.md](pot_pilot/README.md).
+
 ---
 
 ## Overview
@@ -71,7 +81,7 @@ Consolidates all annual maximum NetCDF files into a single validated array for d
 
 ---
 
-### Phase 3: GEV Parameter Estimation
+### Phase 3: GEV Parameter Estimation (superseded, see the note at the top)
 **Scripts:** `30_fit_gev_parameters.py`, `31_gev_validation.py`
 
 Fits GEV distributions at every grid point using Maximum Likelihood Estimation with multiprocessing.
@@ -92,7 +102,7 @@ Fits GEV distributions at every grid point using Maximum Likelihood Estimation w
 
 ---
 
-### Phase 4: Return Period Calculation & Export
+### Phase 4: Return Period Calculation & Export (superseded, see the note at the top)
 **Script:** `40_calculate_return_periods.py`
 
 Computes wind speed return levels and 95% confidence intervals for all grid points and exports results.
@@ -167,11 +177,7 @@ CONUS404_Processing/
 │   └── test_calculate_return_periods.py  # Phase 4 conversion and export tests
 │
 ├── year_raw_data/                        # Per-water-year extracted NetCDF files
-│   ├── water_year_198cd C:\Users\mtsiv\CADENCE\CONUS404_Processing\pot_pilot
-python 18_holdout_validation.py
-python 19_leave_one_year_out.py
-python 20_threshold_check.py
-python 21_separation_check.py0/
+│   ├── water_year_1980/
 │   │   └── wrfxtrm_d01_max_spduv10max_1980.nc
 │   ├── water_year_1981/
 │   │   └── wrfxtrm_d01_max_spduv10max_1981.nc

@@ -114,6 +114,24 @@ Three more scripts check the code itself:
 
 All three are plain scripts, not pytest tests. `conftest.py` tells pytest to skip them.
 
+## After the full-grid run
+
+Three scripts follow step 12. None of them refits anything.
+
+| Script | Step | What it does | Reads |
+|---|---|---|---|
+| `26_coastal_land_check.py` | 13 | Groups the hurricane cells by distance from the ocean coast and compares their tails and 100-year levels, to see whether the ocean cells' heavy tails reach land | `output/full_grid_tail_cells.csv.gz` (from `output/export_tail_cells.py` on DCC) |
+| `27_method_seam_check.py` | 13 | Measures the step in the return levels and interval widths where the method switches between the GEV and POT | the full-grid `gev_return_periods.nc` (`--nc`) |
+| `28_adoption_files.py` | 14 | Writes the files CADENCE uses: the step 12 results with a `water` flag, a `shape_beyond_tested` flag (shape above 0.36), and notes on the intervals | the full-grid `gev_return_periods.nc` (`--nc`) and the tail export |
+
+`landmask.py` has the land, coast distance and state lookups the three share, from the
+Natural Earth files. `python test_checks.py` checks step 13's two scripts on made-up grids
+where the answer is known.
+
+Script 28 writes to an `adopted` folder next to the input file. Its CSV goes into the CADENCE
+repository as `CADENCE/Data/Wind_Return_Periods/gev_return_periods.csv`, and
+`CADENCE/Data/Precomputed/README.md` says how to rebuild and upload the files the app reads.
+
 ## What it needs
 
 Python 3.10 or newer, and the packages in `requirements.txt`:
@@ -180,7 +198,7 @@ run.
 
 The pilot found two problems in `40_calculate_return_periods.py`: a sign error in the return
 level when the shape is exactly zero, and intervals that were not a delta method. Both are
-fixed on this branch.
+fixed on `main`.
 
 Steps 02, 04 and 07 keep their own copies of the old formulas (`pipeline_return_level` and
 `pipeline_interval`), so they still reproduce `gev_return_periods.nc` as it was when the pilot
